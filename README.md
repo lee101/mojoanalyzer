@@ -4,7 +4,7 @@ Fast, conservative static analyzer for [Mojo](https://www.modular.com/mojo). Fin
 numeric correctness bugs and Mojo 1.2 dialect breakage, and tells you the risk of every suggested fix.
 Think ruff for Mojo. Pure Python, zero dependencies.
 
-- 71 rules in four families: performance (MA1xx), correctness and math safety for numeric and trading code (MA2xx),
+- 75 rules in four families: performance (MA1xx), correctness and math safety for numeric and trading code (MA2xx),
   heap allocation churn (MA3xx), Mojo 1.2 dialect errors (MA4xx)
 - Precision over recall: a rule fires only when the parser can prove the preconditions for its rewrite
 - Every finding carries severity, confidence and a risk class (`none`, `fp`, `unsafe`, `threads`, `api`, `codesize`)
@@ -28,7 +28,9 @@ mojoanalyzer src                                   # default: confidence >= medi
 mojoanalyzer src --select MA2 --min-confidence high   # correctness only
 mojoanalyzer src --no-risk fp --no-risk unsafe        # only bit-exact, safe rewrites
 mojoanalyzer src --format llm --top 40 --hot-only     # agent-friendly, hottest findings first
+mojoanalyzer src --select MA13 --gpu auto --format llm --top 8  # GPU memory layout, for this machine's GPU
 mojoanalyzer src --format sarif --fail-on never > out.sarif
+mojoanalyzer src --profile lines.txt --format llm     # rank by measured time, drop perf findings in cold code
 mojoanalyzer --explain MA201                          # what a rule checks, with bad and good code
 mojoanalyzer src --explain                            # add a why-line with the concrete failing value
 ```
@@ -53,10 +55,50 @@ Full list with bad and good examples: [docs/rules.md](docs/rules.md).
 
 | family | what | examples |
 |---|---|---|
-| MA1xx (35) | performance and idiom | scattered gathers, copy getters, FMA chain width, vectorize, SIMD reductions, `parallelize`, list reserve, loop interchange, `List.insert(0)`, membership in `List` |
-| MA2xx (15) | correctness and math safety | unguarded division, `Int(float)` truncation, float equality, NaN compares, `sqrt` of a negative variance, Int `/` flooring, swapped clamps, off-by-one indexes, bps vs fraction |
+| MA1xx (38) | performance and idiom | scattered gathers, copy getters, FMA chain width, vectorize, SIMD reductions, `parallelize`, list reserve, loop interchange, `List.insert(0)`, membership in `List` |
+| MA2xx (16) | correctness and math safety | unguarded division, `Int(float)` truncation, float equality, NaN compares, `sqrt` of a negative variance, Int `/` flooring, swapped clamps, off-by-one indexes, bps vs fraction |
 | MA3xx (9) | allocation churn | allocation inside hot loops, invariant allocation, missed moves, dict capacity |
 | MA4xx (12) | Mojo 1.2 dialect | removed or renamed syntax that fails to compile |
+
+## Rank by measured time
+
+Static "hot" means "inside some loop", which is most of the code. Give it a line profile instead; performance findings
+under `--min-pct` (default 0.5% of time) are dropped, correctness findings are always kept.
+
+```
+mojo build --debug-level=line-tables -O3 app.mojo -o app
+gprofng collect app -o t.er ./app                    # timer based, works without perf permissions
+gprofng display text -metrics e.totalcpu:e.%totalcpu:name -sort e.totalcpu -lines t.er > lines.txt
+mojoanalyzer src --profile lines.txt --format llm
+```
+
+`perf report --no-children --sort srcline --stdio` output and plain `<percent> <file.mojo>:<line>` lines also work.
+
+## GPU memory layout
+
+MA130 and MA131 count the memory blocks one lane group fetches on the GPU you run on, so the same kernel can be fine
+on one GPU and wasteful on another. Set it with `--gpu` (HTTP: `"gpu"`):
+
+| `--gpu` | lanes | fetch block |
+|---|---|---|
+| `nvidia` (default) | 32 | 32 bytes |
+| `amd-mi300` | 64 | 128 bytes |
+| `LANES:BYTES`, e.g. `64:64` | yours | yours |
+| `auto` | this machine's GPU | |
+
+Useful bandwidth measured on an RTX 5090 (256 MB of `Float32`, each address read once):
+
+| pattern | GB/s | reported |
+|---|---|---|
+| `p[lane]` | 1791 | |
+| `p[lane * 2]`, `* 4`, `* 8` | 804, 538, 200 | MA131 |
+| `p.load[width=8](lane * 16)` | 1555 | fills whole blocks, not reported |
+| `p[3 * lane]`, `+ 1`, `+ 2` | 1593 | every field used, not reported |
+| `p[lane * N + i]`, rows of 64, 128 | 1322, 1188 | MA130 low |
+| `p[lane * N + i]`, rows of 256 or more | 573 to 611 | MA130 medium |
+| `p[i * N + lane]` | 1600 | |
+
+The AMD profile uses published lane and cache-line sizes and has not been measured.
 
 ## Trading code
 

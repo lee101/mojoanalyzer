@@ -49,5 +49,5 @@ def test_rule_metadata() -> None:
     from mojoanalyzer.core import CONFIDENCES, RISKS, SEVERITIES
 
     for rid, r in BY_ID.items():
-        assert r.id == rid and r.name and r.__doc__ and r.bad and r.good
+        assert r.id == rid and r.name and r.doc() and r.bad and r.good
         assert r.severity in SEVERITIES and r.confidence in CONFIDENCES and r.risk in RISKS

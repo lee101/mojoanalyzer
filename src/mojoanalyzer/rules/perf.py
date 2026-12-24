@@ -22,7 +22,7 @@ from ..core import (
 from ..expr import Attr, BinOp, Call, Name, Node, Num, Str, Sub, path_of, unparse, walk
 from ..parser import Stmt
 from ._util import numeric_body, parent_map
-from .correctness import facts
+from .correctness import Fn, facts
 
 SIZES = {
     "Bool": 1, "Int8": 1, "UInt8": 1, "Int16": 2, "UInt16": 2, "Float16": 2, "BFloat16": 2, "Int32": 4,
@@ -197,7 +197,7 @@ class Pow2DivMod(Rule):
             loops = s.enclosing_loops()
             if loops and not numeric_body(loops[0].body):
                 continue
-            f = None
+            f: Fn | None = None
             if s.kind == "augassign" and s.aug and s.aug[1] in ("//=", "%=") and s.aug[0] is not None:
                 k = _log2(s.aug[2])
                 if k is not None:
@@ -320,7 +320,6 @@ def pure_func(index: Index, name: str, path: str | None, depth: int = 0) -> bool
         if s.kind in ("assign", "augassign"):
             tg = s.assign[0] if s.assign else [s.aug[0]] if s.aug else []
             for t in tg:
-                r = None if t is None else (t.id if isinstance(t, Name) else None)
                 root = None
                 y = t
                 while isinstance(y, (Sub, Attr)):
@@ -329,7 +328,6 @@ def pure_func(index: Index, name: str, path: str | None, depth: int = 0) -> bool
                     root = y.id
                 if root is None or root not in decl:
                     return False
-                _ = r
         for n in stmt_nodes(s):
             for x in walk(n):
                 if not isinstance(x, Call):
@@ -542,88 +540,3 @@ class GpuSyncInLoop(Rule):
 
 def _nodes(b: Stmt) -> list[Node]:
     return [x for n in stmt_nodes(b) for x in walk(n)]
-
-
-TID = {"thread_idx", "global_idx"}
-
-
-def _strip(n: Node) -> Node:
-    while isinstance(n, Call) and isinstance(n.func, Name) and n.func.id in ("Int", "Int32", "UInt", "UInt32", "Int64"):
-        if len(n.args) != 1:
-            break
-        n = n.args[0]
-    return n
-
-
-def _is_tid_expr(n: Node, tids: set[str]) -> bool:
-    for x in walk(n):
-        if isinstance(x, Attr) and isinstance(x.obj, Name) and x.obj.id in TID and x.attr == "x":
-            return True
-        if isinstance(x, Name) and x.id in tids:
-            return True
-    return False
-
-
-class GpuUncoalesced(Rule):
-    """In a GPU kernel loop, `buf[tid * S + k]` with the thread index on the slow axis: neighbouring threads
-    touch addresses `S` elements apart on every step, so each warp load splits into many transactions. Store
-    the data transposed (`buf[k * N + tid]`) so a warp reads one contiguous segment."""
-
-    id = "MA130"
-    name = "gpu-uncoalesced"
-    severity = "low"
-    confidence = "medium"
-    risk = "api"
-    bad = "var i = block_idx.x * block_dim.x + thread_idx.x\nfor k in range(K):\n    s += X[i * K + k]"
-    good = "for k in range(K):\n    s += X[k * N + i]  # X stored transposed"
-
-    def check(self, ctx: FileCtx) -> Iterable[Finding]:
-        for fn in ctx.defs():
-            if not is_gpu_kernel(fn) or fn.parent is None or fn.parent.kind != "module":
-                continue
-            tids: set[str] = set()
-            for s in fn.walk():
-                if s.kind == "var" and s.decl and len(s.decl[0]) == 1 and s.decl[2] is not None:
-                    v = _strip(s.decl[2])
-                    if _is_tid_expr(v, set()) and not any(isinstance(y, Sub) for y in walk(v)):
-                        tids.add(s.decl[0][0])
-            if not tids:
-                continue
-            done: set[int] = set()
-            for s in fn.walk():
-                if s.kind != "for" or not s.loop or len(s.loop[0]) != 1:
-                    continue
-                k = s.loop[0][0]
-                for st in body_stmts(s.body):
-                    for n in stmt_nodes(st):
-                        for x in walk(n):
-                            if not isinstance(x, Sub) or id(x) in done:
-                                continue
-                            ix = x.index[0] if len(x.index) == 1 else dict(x.kw).get("unsafe_offset")
-                            if ix is None:
-                                continue
-                            stride = self._slow_tid(_strip(ix), tids, k)
-                            if stride is None:
-                                continue
-                            done.add(id(x))
-                            yield self.finding(
-                                ctx, x, f"`{unparse(x)}`: thread index on slow axis (stride {stride}), loop over {k}",
-                                f"transpose the layout to [{k} * N + tid] for coalesced warp loads",
-                            )  # fmt: skip
-
-    def _slow_tid(self, ix: Node, tids: set[str], k: str) -> str | None:
-        if not (isinstance(ix, BinOp) and ix.op == "+"):
-            return None
-        for a, b in ((ix.left, ix.right), (ix.right, ix.left)):
-            b2 = _strip(b)
-            if not (isinstance(b2, Name) and b2.id == k):
-                continue
-            a2 = _strip(a)
-            if isinstance(a2, BinOp) and a2.op == "*":
-                for t, st in ((a2.left, a2.right), (a2.right, a2.left)):
-                    t2 = _strip(t)
-                    if isinstance(t2, Name) and t2.id in tids and not _is_tid_expr(st, tids):
-                        if isinstance(st, Num) and st.text == "1":
-                            return None
-                        return unparse(st)
-        return None

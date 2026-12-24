@@ -9,8 +9,8 @@ found = analyze_text("def f(n: Int) -> Float64:\n    return 1.0 / n\n", min_conf
 for f in found:
     print(f.line, f.rule, f.message, f.suggestion)
 
-analyze_paths(["src"], rule_ids=None, min_confidence="medium", min_severity="info", jobs=None)
-analyze_sources([("a.mojo", src_a), ("b.mojo", src_b)])  # cross-file call index is shared
+analyze_paths(["src"], rule_ids=None, min_confidence="medium", min_severity="info", gpu="nvidia")
+analyze_sources([("a.mojo", src_a), ("b.mojo", src_b)], jobs=None)  # cross-file call index is shared
 ```
 
 `jobs=None` uses up to 16 worker processes (fork) when there are at least 12 files; `jobs=1` is serial.
@@ -35,7 +35,7 @@ curl -s localhost:8080/analyze -H 'Content-Type: application/json' \
 
 Body: `code` (one source) or `files` (`{name: source}`, up to 200 files), optional `select` / `ignore`
 (comma string or list of rule ids or prefixes), `min_confidence` (`low|medium|high`, default `medium`),
-`min_severity` (`info|low|medium|high`). Total source limit 512000 bytes. Response:
+`min_severity` (`info|low|medium|high`), `gpu` (`nvidia|amd-mi300|LANES:BYTES`, default `nvidia`). Total source limit 512000 bytes. Response:
 `{"count": N, "findings": [{path, line, col, rule, severity, confidence, risk, risk_note, message, suggestion, why, hot, scope}]}`.
 Errors are `{"error": "..."}` with 400, 404, 411 or 413. The server has no auth or TLS: put it behind a proxy.
 

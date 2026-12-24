@@ -275,15 +275,15 @@ class Facts:
             case Call(func=Attr(attr=a)) if a in ("__len__", "byte_length"):
                 return "i"
             case BinOp(op=op, left=lft, right=r) if op in ("+", "-", "*", "/", "//", "%", "**"):
-                a, b = self.ntype(lft, f, depth + 1), self.ntype(r, f, depth + 1)
-                if "f" in (a, b):
+                tl, tr = self.ntype(lft, f, depth + 1), self.ntype(r, f, depth + 1)
+                if "f" in (tl, tr):
                     return "f"
-                return "i" if a == b == "i" else None
+                return "i" if tl == tr == "i" else None
             case Unary(op=op, operand=o) if op in ("-", "+"):
                 return self.ntype(o, f, depth + 1)
-            case IfExp(then=t, other=o):
-                a, b = self.ntype(t, f, depth + 1), self.ntype(o, f, depth + 1)
-                return a if a == b else None
+            case IfExp(then=th, other=o):
+                tl, tr = self.ntype(th, f, depth + 1), self.ntype(o, f, depth + 1)
+                return tl if tl == tr else None
         return None
 
 

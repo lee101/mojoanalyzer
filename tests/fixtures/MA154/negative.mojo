@@ -30,3 +30,7 @@ def single(a: Pointer[Float32, MutUntrackedOrigin], b: Pointer[Float32, MutUntra
     for i in range(0, n, 8):
         acc = a.unsafe_load[width=8](i).fma(b.unsafe_load[width=8](i), acc)
     return acc.reduce_add()
+
+
+def main():
+    pass

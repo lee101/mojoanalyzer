@@ -13,3 +13,5 @@ jobs:
       - run: uv run pytest -q -m 'not compile'
       - run: uvx ruff check
       - run: uvx ruff format --check
+      - run: uvx mypy --strict src
+      - run: uvx ty check

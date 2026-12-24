@@ -9,6 +9,7 @@ from .tokenizer import K, Token
 @dataclass(slots=True)
 class Node:
     tok: Token
+    flat: tuple[Node, ...] | None = field(default=None, init=False, compare=False, repr=False, kw_only=True)
 
     @property
     def line(self) -> int:
@@ -133,13 +134,18 @@ class Other(Node):
 
 
 def walk(n: Node | None) -> Iterator[Node]:
+    """Pre-order nodes. Trees are immutable once parsed, so the order is computed once per root."""
     if n is None:
-        return
-    stack = [n]
-    while stack:
-        x = stack.pop()
-        yield x
-        stack.extend(reversed(x.children()))
+        return iter(())
+    if n.flat is None:
+        out: list[Node] = []
+        stack = [n]
+        while stack:
+            x = stack.pop()
+            out.append(x)
+            stack.extend(reversed(x.children()))
+        n.flat = tuple(out)
+    return iter(n.flat)
 
 
 CMP = {"<", ">", "<=", ">=", "==", "!=", "in", "is", "not in", "is not"}
@@ -258,11 +264,11 @@ class ExprParser:
             prec = PREC.get(op, 4)
             if prec < min_prec:
                 return left
-            tok = self.peek()
-            assert tok is not None
+            at = self.peek()
+            assert at is not None
             self.i += width
             right = self.parse_bin(prec + 1)
-            left = BinOp(tok, op, left, right)
+            left = BinOp(at, op, left, right)
 
     def parse_unary(self) -> Node:
         p = self.peek()

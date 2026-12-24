@@ -4,10 +4,12 @@ import argparse
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 from . import __version__
 from .core import CONFIDENCES, SEVERITIES
 from .engine import analyze_sources, select_rules
+from .gpus import DEFAULT, parse_gpu
 from .rules import ALL
 
 MAX_BYTES = 512_000
@@ -20,8 +22,8 @@ def _csv(v: object) -> list[str]:
     return [str(x).strip() for x in v or [] if str(x).strip()] if isinstance(v, list) else []
 
 
-def handle_analyze(body: object) -> tuple[int, dict]:
-    """Shared by the HTTP server and the mojojojo function. body: {code | files, select, ignore, min_*}."""
+def handle_analyze(body: object) -> tuple[int, dict[str, Any]]:
+    """Shared by the HTTP server and the mojojojo function. body: {code | files, select, ignore, min_*, gpu}."""
     if not isinstance(body, dict):
         return 400, {"error": "json object required"}
     files = body.get("files")
@@ -36,17 +38,23 @@ def handle_analyze(body: object) -> tuple[int, dict]:
     conf, sev = body.get("min_confidence", "medium"), body.get("min_severity", "info")
     if conf not in CONFIDENCES or sev not in SEVERITIES:
         return 400, {"error": f"min_confidence in {list(CONFIDENCES)}, min_severity in {list(SEVERITIES)}"}
+    gpu = str(body.get("gpu") or DEFAULT)
+    try:
+        parse_gpu(gpu)
+    except ValueError as e:
+        return 400, {"error": str(e)}
     found = analyze_sources(
         [(str(k), v) for k, v in files.items()],
         select_rules(_csv(body.get("select")), _csv(body.get("ignore"))),
         conf,
         sev,
         jobs=1,
+        gpu=gpu,
     )
     return 200, {"count": len(found), "findings": [f.to_dict() for f in found]}
 
 
-def rules_payload() -> list[dict]:
+def rules_payload() -> list[dict[str, Any]]:
     return [
         {
             "id": r.id,
@@ -54,7 +62,7 @@ def rules_payload() -> list[dict]:
             "severity": r.severity,
             "confidence": r.confidence,
             "risk": r.risk,
-            "doc": " ".join((r.__doc__ or "").split()),
+            "doc": " ".join(r.doc().split()),
         }
         for r in ALL
     ]
@@ -98,9 +106,9 @@ class Handler(BaseHTTPRequestHandler):
             status, out = 500, {"error": f"{type(e).__name__}: {e}"}
         self._send(status, out)
 
-    def log_message(self, fmt: str, *args: object) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         if os.environ.get("MOJOANALYZER_ACCESS_LOG"):
-            super().log_message(fmt, *args)
+            super().log_message(format, *args)
 
 
 def serve(host: str, port: int) -> None:

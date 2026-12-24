@@ -11,3 +11,7 @@ def nights(xs: List[List[Float64]], a: Float64) -> Float64:
         var w = tilt(xs[k], a)
         acc += w[0]
     return acc
+
+
+def main():
+    pass

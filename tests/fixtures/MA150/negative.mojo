@@ -2,7 +2,7 @@ struct Sim(Movable):
     var grps: Dict[String, List[Int16]]
     var n: Int
 
-    def lab_take(mut self, name: String) -> List[Int16]:
+    def lab_take(mut self, name: String) raises -> List[Int16]:
         return self.grps.pop(name)
 
     def lab_put(mut self, name: String, var g: List[Int16]):
@@ -18,3 +18,7 @@ struct Sim(Movable):
 
 def snapshot(xs: List[Int]) -> List[Int]:
     return xs.copy()
+
+
+def main():
+    pass

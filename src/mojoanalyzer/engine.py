@@ -6,7 +6,8 @@ import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from .core import CONFIDENCES, SEVERITIES, FileCtx, Finding, Index, annotate
+from .core import CONFIDENCES, SEVERITIES, FileCtx, Finding, Index, Rule, annotate
+from .gpus import DEFAULT, parse_gpu
 from .rules import ALL, BY_ID
 
 SUPPRESS = re.compile(r"#\s*mojoanalyzer:\s*ignore(?:\[([A-Z0-9, ]+)\])?")
@@ -56,11 +57,13 @@ def analyze_sources(
     min_confidence: str = "low",
     min_severity: str = "info",
     jobs: int | None = None,
+    *,
+    gpu: str = DEFAULT,
 ) -> list[Finding]:
-    index = Index()
+    index, profile = Index(), parse_gpu(gpu)
     ctxs = []
     for name, src in sources:
-        ctx = FileCtx(Path(name), src, index, display=name)
+        ctx = FileCtx(Path(name), src, index, display=name, gpu=profile)
         index.add(name, ctx.mod)
         index.structs.update(ctx.structs)
         ctxs.append(ctx)
@@ -76,7 +79,7 @@ def analyze_sources(
 
 
 PARALLEL_MIN = 12
-_STATE: list[tuple[list[FileCtx], list, int, int]] = []
+_STATE: list[tuple[list[FileCtx], list[Rule], int, int]] = []
 
 
 def _jobs(nfiles: int) -> int:
@@ -87,7 +90,7 @@ def _jobs(nfiles: int) -> int:
     return max(1, min(n, nfiles // 4, 16))
 
 
-def _check_one(ctx: FileCtx, rules: list, cmin: int, smin: int) -> list[Finding]:
+def _check_one(ctx: FileCtx, rules: list[Rule], cmin: int, smin: int) -> list[Finding]:
     file_codes: set[str] | bool | None = False
     for ln in ctx.lines:
         m = SUPPRESS_FILE.search(ln)
@@ -114,7 +117,7 @@ def _work(i: int) -> list[Finding]:
     return _check_one(ctxs[i], rules, cmin, smin)
 
 
-def _check_parallel(ctxs: list[FileCtx], rules: list, cmin: int, smin: int, jobs: int) -> list[Finding]:
+def _check_parallel(ctxs: list[FileCtx], rules: list[Rule], cmin: int, smin: int, jobs: int) -> list[Finding]:
     _STATE.append((ctxs, rules, cmin, smin))
     try:
         order = sorted(range(len(ctxs)), key=lambda i: -len(ctxs[i].lines))
@@ -130,6 +133,8 @@ def analyze_paths(
     rule_ids: Sequence[str] | None = None,
     min_confidence: str = "low",
     min_severity: str = "info",
+    *,
+    gpu: str = DEFAULT,
 ) -> list[Finding]:
     srcs = [(str(p), p.read_text(encoding="utf-8", errors="replace")) for p in collect(paths)]
-    return analyze_sources(srcs, rule_ids, min_confidence, min_severity)
+    return analyze_sources(srcs, rule_ids, min_confidence, min_severity, gpu=gpu)

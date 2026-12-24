@@ -26,3 +26,7 @@ def gross(W: List[Float64]) -> Float64:
     for k in range(len(W)):
         t += W[k] * gfix + plain().a
     return t
+
+
+def main():
+    pass

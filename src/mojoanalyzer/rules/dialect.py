@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ..core import FileCtx, Finding, Rule, stmt_nodes
-from ..expr import Attr, BinOp, Call, Name, Sub, path_of, walk
+from ..expr import Attr, BinOp, Call, Name, Sub, path_of, unparse, walk
 from ..parser import Stmt
 from ..tokenizer import K, Token
 
@@ -20,7 +20,7 @@ RENAMED = {
     "StringRef": "StringSlice", "Stringable": "Writable (+ write_to)", "InlinedFixedVector": "InlineArray / List",
     "isinstance": "compile-time dispatch (traits / comptime if)", "MutableAnyOrigin": "MutAnyOrigin",
     "MutableStaticOrigin": "StaticConstantOrigin / MutAnyOrigin", "StaticMutableOrigin": "MutAnyOrigin",
-    "memset_zero": "unsafe_memset_zero",
+    "memset_zero": "unsafe_memset_zero", "memcpy": "unsafe_memcpy",
 }  # fmt: skip
 DECORATORS = {
     "value": "@fieldwise_init + (Copyable, Movable) conformance",
@@ -210,8 +210,8 @@ SIMD_T = ("SIMD[", "Scalar[", "Float64", "Float32", "Float16", "BFloat16")
 
 class RemovedMethod(Rule):
     """Methods that changed shape: `UnsafePointer[T].alloc(n)` (now `alloc[T](n)`), `List.capacity` (now a
-    method, `capacity()`), SIMD/scalar `.min()`/`.max()` (free `min`/`max`). `String.reserve` is deprecated in
-    favour of `reserve_bytes`."""
+    method, `capacity()`), SIMD/scalar `.min()`/`.max()` (free `min`/`max`), `Span(ptr=)` (now `unsafe_ptr=`),
+    `file.seek(UInt64)` (now `Int`). `String.reserve` and pointer `bitcast` are deprecated."""
 
     id = "MA406"
     name = "removed-method"
@@ -228,6 +228,8 @@ class RemovedMethod(Rule):
                     for c in x.children():
                         pm[id(c)] = x
                 for x in walk(n):
+                    if isinstance(x, Call):
+                        yield from self._renamed_args(ctx, x)
                     if not isinstance(x, Attr):
                         continue
                     p = pm.get(id(x))
@@ -247,6 +249,20 @@ class RemovedMethod(Rule):
                         yield self.finding(
                             ctx, x, "`String.reserve` is deprecated", "`reserve_bytes(n)`", severity="low"
                         )
+
+    def _renamed_args(self, ctx: FileCtx, c: Call) -> Iterator[Finding]:
+        f = c.func.obj if isinstance(c.func, Sub) else c.func
+        if isinstance(f, Name) and f.id == "Span" and any(k == "ptr" for k, _ in c.kw):
+            yield self.finding(ctx, c, "`Span(ptr=...)` no longer exists", "`Span(unsafe_ptr=p, length=n)`")
+        if isinstance(f, Attr) and f.attr == "seek" and c.args and isinstance(a := c.args[0], Call):
+            if isinstance(a.func, Name) and a.func.id == "UInt64" and len(a.args) == 1:
+                yield self.finding(
+                    ctx, c, "`seek` takes an `Int` offset, not `UInt64`", f"`seek({unparse(a.args[0])})`"
+                )
+        if isinstance(f, Attr) and f.attr == "bitcast" and isinstance(c.func, Sub):
+            o = f.obj
+            if isinstance(o, Call) and isinstance(o.func, Attr) and o.func.attr == "unsafe_ptr":
+                yield self.finding(ctx, c, "pointer `bitcast` is deprecated", "`unsafe_bitcast[T]()`", severity="low")
 
 
 class StringIndexLen(Rule):

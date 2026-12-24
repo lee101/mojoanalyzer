@@ -6,3 +6,7 @@ def book(bk0: List[Int], bkj: List[Int32], C: List[Float64], O: List[Float64], a
         var o = O[t * S + j]
         acc += (C[t * S + j] / o - 1.0) * Float64(px[t * S + j]) / c1 - adv[t * S + j]
     return acc
+
+
+def main():
+    pass

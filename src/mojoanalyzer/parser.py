@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import cast
 
 from .expr import Name, Node, Seq, parse_expr
 from .tokenizer import K, Token, tokenize
@@ -56,6 +57,7 @@ class Stmt:
     parent: Stmt | None = None
     comptime: bool = False
     _cache: dict[str, object] = field(default_factory=dict)
+    _tree: dict[str, object] = field(default_factory=dict, init=False)
 
     def __repr__(self) -> str:
         return f"Stmt({self.kind}@{self.line}:{self.col} {' '.join(t.value for t in self.toks[:8])})"
@@ -68,11 +70,19 @@ class Stmt:
         return " ".join(t.value for t in self.toks)
 
     def walk(self) -> Iterator[Stmt]:
+        """Pre-order statements below this one, computed once; only call after parsing."""
+        if "walk" not in self._tree:
+            self._tree["walk"] = self._flatten()
+        return iter(cast(tuple[Stmt, ...], self._tree["walk"]))
+
+    def _flatten(self) -> tuple[Stmt, ...]:
+        out: list[Stmt] = []
         stack = list(reversed(self.body))
         while stack:
             s = stack.pop()
-            yield s
+            out.append(s)
             stack.extend(reversed(s.body))
+        return tuple(out)
 
     def ancestors(self) -> Iterator[Stmt]:
         p = self.parent
@@ -81,13 +91,17 @@ class Stmt:
             p = p.parent
 
     def func(self) -> Stmt | None:
-        for a in self.ancestors():
-            if a.kind == "def":
-                return a
-        return None
+        if "func" not in self._tree:
+            self._tree["func"] = next((a for a in self.ancestors() if a.kind == "def"), None)
+        return cast("Stmt | None", self._tree["func"])
 
     def enclosing_loops(self) -> list[Stmt]:
-        out = []
+        if "loops" not in self._tree:
+            self._tree["loops"] = self._loops()
+        return cast("list[Stmt]", self._tree["loops"])
+
+    def _loops(self) -> list[Stmt]:
+        out: list[Stmt] = []
         for a in self.ancestors():
             if a.kind == "def":
                 break
@@ -98,10 +112,10 @@ class Stmt:
     def has_decorator(self, name: str) -> bool:
         return any(len(d.toks) > 1 and d.toks[1].value == name for d in self.decorators)
 
-    def _memo(self, key: str, fn):
+    def _memo[T](self, key: str, fn: Callable[[], T]) -> T:
         if key not in self._cache:
             self._cache[key] = fn()
-        return self._cache[key]
+        return cast(T, self._cache[key])
 
     @property
     def expr(self) -> Node | None:

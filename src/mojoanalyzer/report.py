@@ -19,6 +19,7 @@ class Group:
     risk: str
     lines: list[int] = field(default_factory=list)
     score: float = 0.0
+    pct: float | None = None
 
 
 def _short(s: str) -> str:
@@ -34,6 +35,7 @@ def groups(found: list[Finding]) -> list[Group]:
             g = out[key] = Group(f.path, f.rule, _short(f.message), _short(f.suggestion), f.risk)
         g.lines.append(f.line)
         g.score = max(g.score, f.score)
+        g.pct = f.pct if g.pct is None else max(g.pct, f.pct or 0.0)
     return list(out.values())
 
 
@@ -59,6 +61,7 @@ def llm(found: list[Finding], nfiles: int, n: int | None = None) -> str:
             lines.append(cur if rel.startswith("..") else rel)
         locs = ",".join(f"L{ln}" for ln in sorted(set(g.lines)))
         tag = f" [{RISK_TAG[g.risk]}]" if g.risk in RISK_TAG else ""
+        tag += "" if g.pct is None else f" {g.pct:.1f}%"
         lines.append(f" {locs} {g.rule} {g.msg} -> {g.fix}{tag}")
     return "\n".join(lines)
 

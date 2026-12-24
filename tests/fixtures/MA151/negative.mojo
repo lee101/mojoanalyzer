@@ -19,3 +19,7 @@ def flat(idx: List[Int], a: List[Float64], b: List[Float64], c: List[Float64], n
         var j = idx[q]
         acc += a[j] + b[j] + c[j]
     return acc
+
+
+def main():
+    pass

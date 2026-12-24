@@ -1,13 +1,15 @@
-"""Rules from the pm-simfast pass (2026-11-12): costs that only show when one function is called for every cell of a sweep.
+"""Rules from the pm-simfast pass (2026-11-12): costs that only show when one function is called for every cell of
+a sweep.
 
-Each one was found with a profile and missed by the rules that existed: a 20 MB copy per call hidden in a getter, 0.7 M scattered
-reads per call that a one-off gather removes, a heap temporary built to read one scalar, small `List`s returned by helpers that run
-once per row, and an SIMD dot-product row that left half of both FMA ports idle.
-"""
+Each one was found with a profile and missed by the rules that existed: a 20 MB copy per call hidden in a
+getter, 0.7 M scattered reads per call that a one-off gather removes, a heap temporary built to read one scalar,
+small `List`s returned by helpers that run once per row, and an SIMD dot-product row that left half of both FMA
+ports idle."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import ClassVar
 
 from ..core import FileCtx, Finding, Rule, hot_depth, loop_called, stmt_nodes
 from ..expr import Attr, BinOp, Call, Name, Node, Seq, Str, Sub, Transfer, path_of, root_name, unparse, walk
@@ -32,10 +34,10 @@ def _heap(t: str | None) -> bool:
 
 
 class CopyGetter(Rule):
-    """A function whose result is `<field>.copy()` (or `<field>[key].copy()`) hands every caller a deep copy of a container
-    it owns. Callers that only read pay an allocation and a memcpy of the whole container per call, and nothing at the call
-    site says so. Return a borrow (take the value as a `ref` / pointer view), or offer a take / put pair for callers that
-    need ownership for the length of one call."""
+    """A function whose result is `<field>.copy()` (or `<field>[key].copy()`) hands every caller a deep copy of a
+    container it owns. Callers that only read pay an allocation and a memcpy of the whole container per call,
+    and nothing at the call site says so. Return a borrow (take the value as a `ref` / pointer view), or offer a
+    take / put pair for callers that need ownership for the length of one call."""
 
     id = "MA150"
     name = "copy-getter"
@@ -92,7 +94,12 @@ def _indirect_vars(loop: Stmt) -> dict[str, str]:
             nm, val = s.assign[0][0].id, s.assign[1]
         if nm is None or val is None:
             continue
-        if isinstance(val, Call) and isinstance(val.func, Name) and val.func.id in ("Int", "Int32", "Int64") and len(val.args) == 1:
+        if (
+            isinstance(val, Call)
+            and isinstance(val.func, Name)
+            and val.func.id in ("Int", "Int32", "Int64")
+            and len(val.args) == 1
+        ):
             val = val.args[0]
         if isinstance(val, Sub) and len(val.index) == 1 and path_of(val.obj) is not None:
             out[nm] = path_of(val.obj) or ""
@@ -100,10 +107,11 @@ def _indirect_vars(loop: Stmt) -> dict[str, str]:
 
 
 class ScatteredGather(Rule):
-    """Inside a loop, several arrays are read at `row * width + j` where `j` itself comes out of an index list: every read
-    lands on a different cache line of a different array. When the index lists and the arrays do not change between calls
-    (a sweep over other knobs), gather the columns once into one contiguous struct-of-arrays table in walk order; each call
-    then streams it. Confidence is low without a profile: it pays when the arrays are far larger than L2."""
+    """Inside a loop, several arrays are read at `row * width + j` where `j` itself comes out of an index list: every
+    read lands on a different cache line of a different array. When the index lists and the arrays do not change
+    between calls (a sweep over other knobs), gather the columns once into one contiguous struct-of-arrays table
+    in walk order; each call then streams it. Confidence is low without a profile: it pays when the arrays are
+    far larger than L2."""
 
     id = "MA151"
     name = "scattered-gather"
@@ -118,11 +126,14 @@ class ScatteredGather(Rule):
         "# once: tab.cmo[q] = C[t * S + j] / O[t * S + j] - 1.0; tab.adv[q] = adv[t * S + j]\n"
         "for q in range(b0[k], b0[k + 1]):\n    acc += w[q] * tab.cmo[q] - cost * tab.adv[q]"
     )
-    why = "pm-simfast: 9 scattered reads x 45 candidates x 1,702 nights per cell = 22.9 ms; 1.0 ms from a table built once"
-    options = {"min_arrays": 3}
+    why = (
+        "pm-simfast: 9 scattered reads x 45 candidates x 1,702 nights per cell = 22.9 "
+        "ms; 1.0 ms from a table built once"
+    )
+    options: ClassVar[dict[str, object]] = {"min_arrays": 3}
 
     def check(self, ctx: FileCtx) -> Iterable[Finding]:
-        need = int(self.options.get("min_arrays", 3))  # type: ignore[arg-type]
+        need = self.int_option("min_arrays", 3)
         for loop in ctx.mod.walk():
             if loop.kind != "for" or loop.comptime:
                 continue
@@ -154,8 +165,10 @@ class ScatteredGather(Rule):
                     continue
                 names = ", ".join(sorted(ps)[:6])
                 yield self.finding(
-                    ctx, loop, f"{len(ps)} arrays ({names}) are read at rows picked through `{ind[j]}`: one cache miss per read",
-                    f"if `{ind[j]}` and the arrays are fixed across calls, gather these columns once into a contiguous table in `{ind[j]}` order",
+                    ctx, loop, f"{len(ps)} arrays ({names}) are read at rows picked through `{ind[j]}`: "
+                    "one cache miss per read",
+                    f"if `{ind[j]}` and the arrays are fixed across calls, gather these columns once "
+                    f"into a contiguous table in `{ind[j]}` order",
                     severity="medium" if len(ps) >= 4 and hot_depth(loop) >= 1 else None,
                 )  # fmt: skip
 
@@ -177,14 +190,17 @@ def _heap_ctor_return(ctx: FileCtx, name: str) -> str | None:
 
 
 class TempStructField(Rule):
-    """`make().field` inside a loop where `make()` builds a struct with a `String` or list argument: the whole struct is
-    constructed (allocation included) and destroyed every iteration to read one scalar. Read the field once above the loop."""
+    """`make().field` inside a loop where `make()` builds a struct with a `String` or list argument: the whole struct
+    is constructed (allocation included) and destroyed every iteration to read one scalar. Read the field once
+    above the loop."""
 
     id = "MA152"
     name = "temp-struct-field-in-loop"
     severity = "low"
     confidence = "high"
-    bad = 'def s6() -> Cfg:\n    return Cfg("s6", "sic2", 6, 0.5)\n\nfor k in range(n):\n    gb[k] = book_g(W[k], s6().g)'
+    bad = (
+        'def s6() -> Cfg:\n    return Cfg("s6", "sic2", 6, 0.5)\n\nfor k in range(n):\n    gb[k] = book_g(W[k], s6().g)'
+    )
     good = "var gfix = s6().g\nfor k in range(n):\n    gb[k] = book_g(W[k], gfix)"
     why = "pm-simfast: two String allocations per night x 1,702 nights per cell for one Float64"
 
@@ -194,10 +210,10 @@ class TempStructField(Rule):
                 continue
             for n in stmt_nodes(s):
                 for x in walk(n):
-                    if not (isinstance(x, Attr) and isinstance(x.obj, Call) and isinstance(x.obj.func, Name)):
+                    if not (isinstance(x, Attr) and isinstance(x.obj, Call)):
                         continue
                     c = x.obj
-                    if c.args or c.kw:
+                    if not isinstance(c.func, Name) or c.args or c.kw:
                         continue
                     ctor = _heap_ctor_return(ctx, c.func.id)
                     if ctor is None:
@@ -223,13 +239,16 @@ def _fresh_list_return(ctx: FileCtx, name: str) -> bool:
     if not made:
         return False
     rets = [_ret(s) for s in _own_stmts(e.stmt) if s.kind == "return"]
-    return bool(rets) and all(isinstance(r, Transfer) and isinstance(r.operand, Name) and r.operand.id in made for r in rets)
+    return bool(rets) and all(
+        isinstance(r, Transfer) and isinstance(r.operand, Name) and r.operand.id in made for r in rets
+    )
 
 
 class FreshListPerCall(Rule):
-    """A helper that allocates a `List`, fills it and returns it (`return w^`) is called inside a loop: one allocation and
-    one free per iteration that MA301 cannot see, because the constructor is in the callee. Give the helper a caller-owned
-    output (a `mut` list it clears, or a pointer into a scratch buffer) and keep the returning wrapper for cold callers."""
+    """A helper that allocates a `List`, fills it and returns it (`return w^`) is called inside a loop: one allocation
+    and one free per iteration that MA301 cannot see, because the constructor is in the callee. Give the helper
+    a caller-owned output (a `mut` list it clears, or a pointer into a scratch buffer) and keep the returning
+    wrapper for cold callers."""
 
     id = "MA153"
     name = "fresh-list-per-call"
@@ -237,7 +256,8 @@ class FreshListPerCall(Rule):
     confidence = "medium"
     risk = "api"
     bad = (
-        "def tilt(x: List[Float64]) -> List[Float64]:\n    var w = List[Float64](length=len(x), fill=1.0)\n    return w^\n\n"
+        "def tilt(x: List[Float64]) -> List[Float64]:\n    var w = "
+        "List[Float64](length=len(x), fill=1.0)\n    return w^\n\n"
         "for k in range(nights):\n    var w = tilt(xs[k])\n    acc += w[0]"
     )
     good = (
@@ -263,7 +283,8 @@ class FreshListPerCall(Rule):
                         continue
                     seen.add((id(loops[0]), f))
                     yield self.finding(
-                        ctx, x, f"`{f}()` allocates and returns a new List on every iteration of the loop at L{loops[0].line}",
+                        ctx, x, f"`{f}()` allocates and returns a new List on every iteration of the loop "
+                        f"at L{loops[0].line}",
                         f"add `{f}_into(..., mut out)` (or a pointer kernel) and reuse one buffer across iterations",
                         severity="medium" if hot_depth(s) >= 2 else None,
                     )  # fmt: skip
@@ -283,10 +304,11 @@ def _fma_acc(s: Stmt) -> str | None:
 
 class FmaChainWidth(Rule):
     """An innermost loop whose body advances three to seven SIMD accumulators with `acc = x.fma(w, acc)`. Each
-    accumulator is a dependency chain (4 cycles per FMA on Zen, 5 on Haswell / Broadwell, 4 on Skylake+) and the core has two
-    FMA ports, so four chains can use at most 0.8-1.0 of the 2 FMA slots per cycle unless the out-of-order window overlaps
-    neighbouring blocks. Widen the block to eight or more accumulators (16 ymm registers allow it). When every accumulator is
-    its own output (a row of a product) the result is bit-identical; splitting one reduction into more accumulators is not."""
+    accumulator is a dependency chain (4 cycles per FMA on Zen, 5 on Haswell / Broadwell, 4 on Skylake+) and the
+    core has two FMA ports, so four chains can use at most 0.8-1.0 of the 2 FMA slots per cycle unless the out-
+    of-order window overlaps neighbouring blocks. Widen the block to eight or more accumulators (16 ymm
+    registers allow it). When every accumulator is its own output (a row of a product) the result is bit-
+    identical; splitting one reduction into more accumulators is not."""
 
     id = "MA154"
     name = "fma-chain-width"
@@ -301,11 +323,13 @@ class FmaChainWidth(Rule):
         "for k in range(F):\n    var xk = V(xr[k])\n    z0 = xk.fma(w.unsafe_load[width=8](k * H), z0)\n"
         "    # ... z1 .. z6 ...\n    z7 = xk.fma(w.unsafe_load[width=8](k * H + 56), z7)"
     )
-    why = "pm-simfast headfast z row: 4 -> 8 accumulators, same bits; see tests/simfast/RESULTS.md for the measured gain"
-    options = {"min_chains": 8}
+    why = (
+        "pm-simfast headfast z row: 4 -> 8 accumulators, same bits; see tests/simfast/RESULTS.md for the measured gain"
+    )
+    options: ClassVar[dict[str, object]] = {"min_chains": 8}
 
     def check(self, ctx: FileCtx) -> Iterable[Finding]:
-        need = int(self.options.get("min_chains", 8))  # type: ignore[arg-type]
+        need = self.int_option("min_chains", 8)
         for loop in ctx.mod.walk():
             if loop.kind != "for" or loop.comptime or any(b.kind in ("for", "while") for b in loop.walk()):
                 continue
@@ -315,6 +339,7 @@ class FmaChainWidth(Rule):
             if any(b.kind not in ("assign", "var") for b in loop.body):
                 continue
             yield self.finding(
-                ctx, loop, f"{len(accs)} FMA accumulators ({', '.join(accs)}) per pass: the chains leave FMA ports idle",
+                ctx, loop, f"{len(accs)} FMA accumulators ({', '.join(accs)}) per pass: "
+                    "the chains leave FMA ports idle",
                 f"widen the block to {need} accumulators (bit-identical when each is its own output)",
             )  # fmt: skip

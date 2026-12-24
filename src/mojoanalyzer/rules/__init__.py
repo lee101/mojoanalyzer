@@ -14,6 +14,7 @@ from .alloc import (
 )
 from .api import LiteralArgParam
 from .batch import CopyGetter, FmaChainWidth, FreshListPerCall, ScatteredGather, TempStructField
+from .columns import ColumnWalk
 from .correctness import (
     DiscardedStatus,
     DuplicateCondition,
@@ -45,7 +46,7 @@ from .dialect import (
     StringIndexLen,
     TupleReturn,
 )
-from .gpu import RedundantSync
+from .gpu import GpuUncoalesced, LaneStride, RedundantSync
 from .loops import (
     BoundsCheckedIndex,
     ComptimeUnroll,
@@ -71,7 +72,6 @@ from .perf import (
     AosFieldLoop,
     DictIterLookup,
     GpuSyncInLoop,
-    GpuUncoalesced,
     HugeAlwaysInline,
     Pow2DivMod,
     PrintInHotLoop,
@@ -80,6 +80,8 @@ from .perf import (
     SortInLoop,
     StructPadding,
 )
+from .sentinel import SentinelAsValue
+from .window import RollingWindowRecomputed
 
 ALL: list[type[Rule]] = sorted(
     [
@@ -100,6 +102,7 @@ ALL: list[type[Rule]] = sorted(
         QuadraticListOps,
         ListMembership,
         RedundantSync,
+        LaneStride,
         LiteralArgParam,
         CopyIntoReadArg,
         UnguardedDivision,
@@ -117,6 +120,7 @@ ALL: list[type[Rule]] = sorted(
         EdgeIndex,
         DiscardedStatus,
         UnitScale,
+        SentinelAsValue,
         AosFieldLoop,
         StructPadding,
         Pow2DivMod,
@@ -154,6 +158,8 @@ ALL: list[type[Rule]] = sorted(
         TempStructField,
         FreshListPerCall,
         FmaChainWidth,
+        RollingWindowRecomputed,
+        ColumnWalk,
     ],
     key=lambda r: r.id,
 )

@@ -11,3 +11,4 @@ build/
 *.spec
 .mypy_cache/
 .ty_cache/
+.coverage

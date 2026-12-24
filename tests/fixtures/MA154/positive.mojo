@@ -17,3 +17,7 @@ def zrow(P: Pointer[Float32, MutUntrackedOrigin], c: Pointer[Float32, MutUntrack
         zb.unsafe_store[width=8](j + 8, z1)
         zb.unsafe_store[width=8](j + 16, z2)
         zb.unsafe_store[width=8](j + 24, z3)
+
+
+def main():
+    pass

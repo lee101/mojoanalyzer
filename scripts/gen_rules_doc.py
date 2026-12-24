@@ -17,7 +17,7 @@ for r in ALL:
         f"`{r.name}` severity={r.severity} confidence={r.confidence} risk={r.risk} ({RISKS[r.risk]})",
         "",
     ]
-    out += [" ".join((r.__doc__ or "").split())]
+    out += [" ".join(r.doc().split())]
     if r.why:
         out += ["", f"Why: {r.why}"]
     out += ["", "Bad:", "", "```mojo", r.bad.strip("\n"), "```", "", "Good:", "", "```mojo", r.good.strip("\n"), "```"]

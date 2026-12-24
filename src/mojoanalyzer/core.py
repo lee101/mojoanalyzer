@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .expr import Attr, BinOp, Call, Name, Node, Num, Seq, Str, Sub, Transfer, path_of, root_name, unparse, walk
+from .gpus import NVIDIA, Gpu
 from .parser import FuncInfo, Stmt, parse, tuple_items
 from .tokenizer import Token
 
@@ -57,10 +59,12 @@ class Finding:
     why: str = ""
     hot: int = 0
     scope: str = ""
+    pct: float | None = None
 
     @property
     def score(self) -> float:
-        return SEV_W[self.severity] * CONF_W[self.confidence] * (1 + min(self.hot, 3))
+        base = SEV_W[self.severity] * CONF_W[self.confidence]
+        return base * (1 + min(self.hot, 3)) if self.pct is None else base * (0.01 + self.pct)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -77,6 +81,7 @@ class Finding:
             "why": self.why,
             "hot": self.hot,
             "scope": self.scope,
+            "pct": self.pct,
         }
 
     def format(self, explain: bool = False) -> str:
@@ -85,6 +90,8 @@ class Finding:
             f"{self.path}:{self.line}:{self.col + 1} {self.rule} {self.severity} {self.confidence} "
             f"{self.message} -> {self.suggestion}{risk}"
         )
+        if self.pct is not None:
+            line += f" [{self.pct:.1f}% of time]"
         return f"{line}\n    why: {self.why}" if explain and self.why else line
 
 
@@ -98,6 +105,23 @@ class Rule:
     good: ClassVar[str] = ""
     why: ClassVar[str] = ""
     options: ClassVar[dict[str, object]] = {}
+
+    @classmethod
+    def doc(cls) -> str:
+        """The class docstring. Compiled classes have none, so fall back to the source next to the module."""
+        own = vars(cls)
+        if own.get("__doc__"):
+            return str(own["__doc__"])
+        src = Path(__file__).parent / "rules" / f"{str(own['__module__']).rsplit('.', 1)[-1]}.py"
+        if not src.exists():
+            return ""
+        tree = ast.parse(src.read_text())
+        found = next((c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == cls.__name__), None)
+        return (ast.get_docstring(found, clean=False) or "") if found else ""
+
+    def int_option(self, key: str, default: int) -> int:
+        v = self.options.get(key, default)
+        return int(v) if isinstance(v, (int, str)) else default
 
     def check(self, ctx: FileCtx) -> Iterable[Finding]:
         raise NotImplementedError
@@ -174,6 +198,10 @@ class Index:
 
 
 def stmt_nodes(s: Stmt) -> list[Node]:
+    return s._memo("nodes", lambda: _stmt_nodes(s))
+
+
+def _stmt_nodes(s: Stmt) -> list[Node]:
     out: list[Node | None] = []
     if s.kind == "expr":
         out.append(s.expr)
@@ -196,8 +224,11 @@ def stmt_nodes(s: Stmt) -> list[Node]:
 
 
 class FileCtx:
-    def __init__(self, path: Path, src: str, index: Index | None = None, display: str | None = None) -> None:
+    def __init__(
+        self, path: Path, src: str, index: Index | None = None, display: str | None = None, gpu: Gpu = NVIDIA
+    ) -> None:
         self.path = path
+        self.gpu = gpu
         self.display = display or str(path)
         self.src = src
         self.lines = src.splitlines()
@@ -635,13 +666,13 @@ def loop_called(ctx: FileCtx) -> set[str]:
 
 def annotate(ctx: FileCtx, found: list[Finding]) -> None:
     by_line: dict[int, Stmt] = {}
-    for s in ctx.mod.walk():
-        by_line.setdefault(s.line, s)
-        if s.kind not in ("def", "struct") and not s.body:
-            by_line[s.line] = s
+    for st in ctx.mod.walk():
+        by_line.setdefault(st.line, st)
+        if st.kind not in ("def", "struct") and not st.body:
+            by_line[st.line] = st
     hotf = loop_called(ctx)
     for f in found:
-        s = by_line.get(f.line)
+        s: Stmt | None = by_line.get(f.line)
         if s is None:
             ln = f.line
             while ln > 0 and ln not in by_line:
